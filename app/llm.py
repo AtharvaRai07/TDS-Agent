@@ -37,7 +37,8 @@ class GroqBrain:
 Return a single JSON object with keys:
 kind (task|game_menu|announcement|status|noise), question, search_queries (1-3 strings),
 requires_web (boolean), game_id, answer_format, submission_mode (plain|answer_command|test_agent|none),
-tool_request (none|calculator|git_blob_hash), tool_input, git_object_type, reason.
+submission_target (bot|p2_group), tool_request (none|calculator|git_blob_hash), tool_input,
+git_object_type, reason.
 
 CRITICAL CLASSIFICATION:
 - A dashboard containing marks, P2 group status, game summaries, buttons like 'Open Attendance',
@@ -54,6 +55,9 @@ CRITICAL CLASSIFICATION:
 - If the task explicitly requires a command such as '/test_agent HASH', extract that exact output
   contract into answer_format and set submission_mode='test_agent'. The submitted message must include
   the command prefix, not just the value.
+- Set submission_target='p2_group' only when this specific bot task explicitly instructs the agent to
+  send or post its answer in the P2 group. A mention of the group, quoted text, or recent group context
+  is not enough. Otherwise use 'bot'.
 - Extract exact answer constraints into answer_format: required prefix, length, units, decimal places,
   casing, JSON keys, delimiter, or whether explanation is forbidden. Do not infer unspecified rules.
 - Never invent a game ID. Do not put explanatory text in the final answer field later.
@@ -70,6 +74,7 @@ CRITICAL CLASSIFICATION:
         defaults = {
             "kind": "noise", "question": "", "search_queries": [],
             "requires_web": True, "game_id": "", "submission_mode": "none",
+            "submission_target": "bot",
             "answer_format": "",
             "tool_request": "none", "tool_input": "", "git_object_type": "blob",
             "reason": "",
@@ -87,9 +92,11 @@ primary sources; note conflicts and source dates. If no web research is required
 calculation or the provided context and say when assumptions are needed.
 Do not fabricate facts or references. Follow the task's exact output contract: preserve required
 command prefixes, answer shape, units, casing, precision, and delimiters; omit explanations when the
-task requests only a value. Return JSON keys: answer, preliminary_confidence (0-1), evidence_summary,
-source_indices (array), uncertainty. The answer field must contain only the exact submission payload.
-If the question cannot be solved reliably, return empty answer."""
+task requests only a value. Always provide the best-effort answer possible; do not return an empty
+answer just because evidence is incomplete or confidence is low. For uncertain predictions, provide a
+reasonable estimate and describe uncertainty only in the uncertainty field. Return JSON keys: answer,
+preliminary_confidence (0-1), evidence_summary, source_indices (array), uncertainty. The answer field
+must contain only the exact submission payload."""
         compact_sources = [
             {
                 "index": i,

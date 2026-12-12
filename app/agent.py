@@ -28,9 +28,11 @@ IST = ZoneInfo("Asia/Kolkata")
 
 class TDSAgent:
     def __init__(self, client, bot_entity, settings: Settings, store: Store,
-                 brain: GroqBrain, researcher: WebResearcher, startup_message_id: int = 0):
+                 brain: GroqBrain, researcher: WebResearcher, startup_message_id: int = 0,
+                 group_entity=None):
         self.client = client
         self.bot_entity = bot_entity
+        self.group_entity = group_entity
         self.settings = settings
         self.store = store
         self.brain = brain
@@ -141,6 +143,24 @@ class TDSAgent:
                         [],
                     )
                     return
+
+                submission_target = self._submission_target(classification, text)
+                if submission_target is None:
+                    await self._hold_for_review(
+                        message, question,
+                        "The task requested a P2-group post, but its message did not clearly authorize "
+                        "posting there. No message was sent.",
+                        [],
+                    )
+                    return
+                if submission_target == "p2_group" and self.group_entity is None:
+                    await self._hold_for_review(
+                        message, question,
+                        "The task explicitly requested a P2-group post, but the configured group was not resolved.",
+                        [],
+                    )
+                    return
+                classification["submission_target"] = submission_target
 
                 tool_name = str(classification.get("tool_request") or "none").strip().lower()
                 tool_input = str(classification.get("tool_input") or "")
@@ -283,7 +303,36 @@ class TDSAgent:
             re.search(r"https?://|www\.|\b[a-z0-9-]+\.(?:com|org|net|edu|gov)\b", question, re.I)
         )
         requires_web = classification.get("requires_web") is not False or has_external_reference
+        answer_format = str(classification.get("answer_format") or "").strip()
+        submission_target = str(classification.get("submission_target") or "bot")
         sources: list[dict] = []
+        initial_draft: dict = {}
+        initial_answer = ""
+        initial_confirmation: dict[str, str] | None = None
+        initial_group_message = None
+
+        if self.settings.auto_submit:
+            initial_draft = await self.brain.draft_answer(
+                question, [], group_context, answer_format
+            )
+            initial_answer = str(initial_draft.get("answer") or "").strip()
+            if initial_answer:
+                try:
+                    initial_submission = self._format_submission(classification, initial_answer)
+                except ValueError as exc:
+                    logger.warning("Initial answer did not meet its required format: %s", exc)
+                else:
+                    if len(initial_submission) <= 3800:
+                        if submission_target == "p2_group":
+                            initial_group_message = await self._submit_group_answer(
+                                message, question, initial_answer, [], 0.0, []
+                            )
+                        else:
+                            initial_confirmation = await self._submit_and_confirm(
+                                message, question, initial_submission, initial_answer, [], 0.0, []
+                            )
+                    else:
+                        logger.warning("Initial answer exceeded Telegram's safe message length")
 
         if requires_web:
             if reference_urls:
@@ -303,25 +352,44 @@ class TDSAgent:
                 unique_domains = {s.get("domain") for s in sources if s.get("domain")}
 
             if not sources:
-                await self._hold_for_review(
-                    message, question,
-                    "Web research returned no usable sources. No answer was submitted.", [],
-                )
-                return
+                logger.warning("Web research returned no usable sources; continuing with a best-effort answer")
         else:
             logger.info("Task classified as reasoning/context task; web lookup is optional")
 
-        answer_format = str(classification.get("answer_format") or "").strip()
-        draft = await self.brain.draft_answer(question, sources, group_context, answer_format)
+        if sources:
+            draft = await self.brain.draft_answer(question, sources, group_context, answer_format)
+        elif initial_answer:
+            draft = initial_draft
+        else:
+            draft = await self.brain.draft_answer(question, [], group_context, answer_format)
         answer = str(draft.get("answer") or "").strip()
         if not answer:
+            if initial_group_message is not None:
+                improved_answer = verified_answer != initial_answer and not reasons
+                if improved_answer:
+                    await self._edit_group_answer(
+                        message, question, initial_group_message, verified_answer,
+                        sources,
+                    )
+                elif reasons:
+                    await self._send_review_notice(
+                        "The task was answered in the P2 group. The later check still flagged uncertainty: "
+                        + " ".join(reasons),
+                        sources,
+                    )
+                return
+
+            if initial_confirmation is not None:
+                logger.warning("Post-submission solver produced no better answer")
+                return
             await self._hold_for_review(
                 message, question,
-                "The solver could not produce a usable answer from the question and available evidence. "
+                "The solver could not produce a non-empty answer, even as a best effort. "
                 "This is not a dashboard classification; inspect the question and logs.",
                 sources,
             )
             return
+        original_answer = answer
 
         verification = await self.brain.verify_answer(
             question, draft, sources, group_context, answer_format
@@ -358,6 +426,22 @@ class TDSAgent:
             confidence = 0.0
         supported = verification.get("supported") is True
 
+        test_prediction_answer = self._test_prediction_answer(
+            getattr(message, "raw_text", "") or "",
+            self.settings.test_open_games,
+            self.settings.auto_submit,
+            original_answer,
+            answer,
+            verified_answer,
+            initial_answer,
+        )
+        submit_test_prediction = test_prediction_answer is not None
+        if submit_test_prediction:
+            verified_answer = test_prediction_answer
+            logger.warning(
+                "Submitting whole-number forecast for explicitly configured Participation Guess 2 test"
+            )
+
         raw_indices = verification.get("source_indices") or draft.get("source_indices") or []
         valid_indices = [
             idx for idx in raw_indices
@@ -368,13 +452,17 @@ class TDSAgent:
         }
 
         reasons: list[str] = []
-        if not supported:
+        if not supported and not submit_test_prediction:
             reasons.append("Independent verifier did not confirm that the answer is supported.")
-        if confidence < self.settings.min_confidence:
+        if confidence < self.settings.min_confidence and not submit_test_prediction:
             reasons.append(
                 f"Verifier confidence {confidence:.2f} is below threshold {self.settings.min_confidence:.2f}."
             )
-        if requires_web and len(verified_domains) < self.settings.min_unique_domains:
+        if (
+            requires_web
+            and len(verified_domains) < self.settings.min_unique_domains
+            and not submit_test_prediction
+        ):
             reasons.append(
                 f"Only {len(verified_domains)} cited source domain(s) support the answer; "
                 f"{self.settings.min_unique_domains} required."
@@ -382,7 +470,48 @@ class TDSAgent:
         if not self.settings.auto_submit:
             reasons.append("AUTO_SUBMIT is disabled; answer was prepared for review only.")
 
-        if reasons:
+        if initial_confirmation is not None:
+            improved_answer = verified_answer != initial_answer and not reasons
+            if improved_answer:
+                can_update = await self._can_update_answer(
+                    getattr(message, "raw_text", "") or "",
+                    initial_confirmation,
+                )
+                if can_update:
+                    try:
+                        correction = self._format_submission(classification, verified_answer)
+                    except ValueError as exc:
+                        await self._send_review_notice(
+                            f"The task was answered, but the improved answer could not be formatted for submission: {exc}",
+                            sources,
+                        )
+                    else:
+                        if len(correction) <= 3800:
+                            await self._submit_and_confirm(
+                                message, question, correction, verified_answer,
+                                sources, confidence, valid_indices,
+                            )
+                        else:
+                            await self._send_review_notice(
+                                "The task was answered, but the improved answer exceeded Telegram's safe message length.",
+                                sources,
+                            )
+                else:
+                    await self._send_review_notice(
+                        "The task was answered immediately. A stronger answer was found, but the bot did not "
+                        "explicitly indicate that this answer can be changed, so no second submission was sent. "
+                        f"Proposed improvement: {verified_answer[:900]}",
+                        sources,
+                    )
+            elif reasons:
+                await self._send_review_notice(
+                    "The task was answered immediately. The later check still flagged uncertainty: "
+                    + " ".join(reasons),
+                    sources,
+                )
+            return
+
+        if reasons and not self.settings.auto_submit:
             detail = " ".join(reasons)
             issues = verification.get("issues") or []
             if issues:
@@ -390,7 +519,19 @@ class TDSAgent:
             await self._hold_for_review(message, question, detail, sources, verified_answer)
             return
 
-        submission = self._format_submission(classification, verified_answer)
+        if reasons:
+            logger.warning(
+                "Submitting best-effort answer despite verification concerns: %s",
+                " ".join(reasons),
+            )
+        try:
+            submission = self._format_submission(classification, verified_answer)
+        except ValueError as exc:
+            await self._hold_for_review(
+                message, question, f"Answer did not meet the task's required submission format: {exc}",
+                sources, verified_answer,
+            )
+            return
         if len(submission) > 3800:
             await self._hold_for_review(
                 message, question,
@@ -399,8 +540,122 @@ class TDSAgent:
             )
             return
 
-        await self._submit_and_confirm(message, question, submission, verified_answer,
-                                       sources, confidence, valid_indices)
+        if submission_target == "p2_group":
+            await self._submit_group_answer(
+                message, question, verified_answer, sources, confidence, valid_indices
+            )
+        else:
+            await self._submit_and_confirm(message, question, submission, verified_answer,
+                                           sources, confidence, valid_indices)
+
+    async def _can_update_answer(
+        self, task_text: str, confirmation: dict[str, str]
+    ) -> bool:
+        confirmation_text = confirmation.get("text", "")
+        if self._allows_answer_update(task_text, confirmation_text):
+            return True
+
+        baseline_id = int(confirmation.get("baseline_id", "0"))
+        try:
+            async for item in self.client.iter_messages(
+                self.bot_entity, limit=10, min_id=baseline_id
+            ):
+                if not getattr(item, "out", False) and self._allows_answer_update(
+                    getattr(item, "raw_text", "") or ""
+                ):
+                    return True
+        except Exception:
+            logger.exception("Could not inspect bot messages for answer-update permission")
+        return False
+
+    @staticmethod
+    def _allows_answer_update(*texts: str) -> bool:
+        body = "\n".join(texts).casefold()
+        return any(
+            re.search(pattern, body) is not None
+            for pattern in (
+                r"\byou can change (?:your )?(?:answer|guess)\b",
+                r"\byou may change (?:your )?(?:answer|guess)\b",
+                r"\byou can edit (?:your )?(?:answer|guess)\b",
+                r"\byou can update (?:your )?(?:answer|guess)\b",
+                r"\bchange your (?:answer|guess) up to\b",
+                r"\b(?:previous submission|answer) is eligible for an update\b",
+            )
+        )
+
+    @staticmethod
+    def _submission_target(classification: dict, task_text: str) -> str | None:
+        requested = str(classification.get("submission_target") or "bot").strip().casefold()
+        explicit_group_post = TDSAgent._explicitly_requests_group_post(task_text)
+        if requested not in {"bot", "p2_group"}:
+            return None
+        if requested == "p2_group" and not explicit_group_post:
+            return None
+        return "p2_group" if explicit_group_post else "bot"
+
+    @staticmethod
+    def _explicitly_requests_group_post(text: str) -> bool:
+        body = (text or "").casefold()
+        patterns = (
+            r"\b(?:send|post|share|write)\b.{0,140}\b(?:to|in|on)\s+(?:the\s+)?(?:tds\s+)?p2\s+group\b",
+            r"\b(?:send|post|share|write)\b.{0,100}\b(?:to|in|on)\s+(?:the\s+)?group\b",
+            r"\b(?:tds\s+)?p2\s+group\b.{0,100}\b(?:send|post|share|write)\b",
+        )
+        negated = (
+            r"\b(?:do not|don't|never|must not|avoid)\b.{0,60}"
+            r"\b(?:send|post|share|write)\b"
+        )
+        for sentence in re.split(r"[\n.!?;]+", body):
+            if re.search(negated, sentence):
+                continue
+            if any(re.search(pattern, sentence) for pattern in patterns):
+                return True
+        return False
+
+    async def _submit_group_answer(
+        self, source_message, question: str, answer: str, sources: list[dict],
+        confidence: float, source_indices: list[int],
+    ):
+        if self.group_entity is None:
+            raise RuntimeError("Cannot send the requested answer: P2 group was not resolved.")
+        sent = await self.client.send_message(self.group_entity, answer)
+        self.store.update_message(
+            source_message.chat_id, source_message.id, "submitted_to_group", question, answer
+        )
+        report = [
+            "TDS AGENT V2: ANSWER SENT TO P2 GROUP",
+            f"Question: {question[:1400]}",
+            f"Answer sent: {answer[:900]}",
+            f"Verifier confidence: {confidence:.2f}",
+        ]
+        report.extend(self._source_lines(sources, source_indices))
+        await self._send_review_notice("\n\n".join(report), [])
+        logger.info("Sent answer for task message %s to the configured P2 group", source_message.id)
+        return sent
+
+    async def _edit_group_answer(
+        self, source_message, question: str, sent_message, answer: str,
+        sources: list[dict],
+    ) -> bool:
+        try:
+            await self.client.edit_message(self.group_entity, sent_message.id, answer)
+        except Exception as exc:
+            logger.exception("Could not update the earlier P2-group answer")
+            await self._send_review_notice(
+                "A stronger answer was found, but Telegram could not edit the earlier P2-group post. "
+                f"The original remains in the group. Error: {type(exc).__name__}: {exc}",
+                sources,
+            )
+            return False
+        self.store.update_message(
+            source_message.chat_id, source_message.id, "submitted_to_group_updated", question, answer
+        )
+        await self._send_review_notice(
+            f"Updated the earlier P2-group post with a verified answer: {answer[:900]}",
+            sources,
+        )
+        logger.info("Updated the P2-group answer for task message %s", source_message.id)
+        return True
 
     def _merge_research_sources(self, first: list[dict], second: list[dict]) -> list[dict]:
         """Merge retries without allowing the first query's domain-heavy results to crowd them out."""
@@ -430,7 +685,7 @@ class TDSAgent:
 
     async def _submit_and_confirm(self, source_message, question: str, submission: str,
                                   answer: str, sources: list[dict], confidence: float,
-                                  source_indices: list[int]) -> None:
+                                  source_indices: list[int]) -> dict[str, str]:
         baseline_id = 0
         try:
             latest = await self.client.get_messages(self.bot_entity, limit=1)
@@ -470,6 +725,7 @@ class TDSAgent:
         # Refresh the dashboard after the bot has had a moment to process the answer.
         await asyncio.sleep(1.0)
         await self.request_games()
+        return {**confirmation, "baseline_id": str(baseline_id)}
 
     async def _wait_for_submission_confirmation(self, baseline_id: int) -> dict[str, str]:
         deadline = asyncio.get_running_loop().time() + self.settings.submission_confirmation_seconds
@@ -512,6 +768,9 @@ class TDSAgent:
                 f"Verified local {tool_name} result is ready, but AUTO_SUBMIT is disabled.", [], answer,
             )
             return
+        if classification.get("submission_target") == "p2_group":
+            await self._submit_group_answer(message, question, answer, [], 1.0, [])
+            return
         submission = self._format_submission(classification, answer)
         if len(submission) > 3800:
             await self._hold_for_review(message, question, "Tool answer exceeded Telegram message length.", [], answer)
@@ -528,6 +787,35 @@ class TDSAgent:
         if mode == "answer_command" and re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", game_id):
             return f"/answer {game_id} {answer}"
         return answer
+
+    @staticmethod
+    def _test_prediction_answer(
+        task_text: str,
+        test_open_games: frozenset[str],
+        auto_submit: bool,
+        original_answer: str,
+        draft_answer: str,
+        revised_answer: str,
+        initial_answer: str = "",
+    ) -> str | None:
+        body = (task_text or "").casefold()
+        is_participation_guess = (
+            "participation guess 2" in body
+            or re.search(r"\bparticipation[- ]2\b", body) is not None
+        )
+        if (
+            not auto_submit
+            or "participation guess 2" not in test_open_games
+            or not is_participation_guess
+            or re.search(r"\bsend\s+(?:a\s+)?whole\s+number\s+here\b", body) is None
+        ):
+            return None
+
+        for candidate in (revised_answer, draft_answer, original_answer, initial_answer):
+            answer = str(candidate or "").strip()
+            if re.fullmatch(r"\d+", answer):
+                return answer
+        return None
 
     async def _hold_for_review(self, message, question: str, reason: str,
                                sources: list[dict], answer: str = "") -> None:

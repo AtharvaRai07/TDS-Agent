@@ -98,7 +98,10 @@ async def main() -> None:
 
     latest_bot_messages = await client.get_messages(bot_entity, limit=1)
     startup_message_id = int(latest_bot_messages[0].id) if latest_bot_messages else 0
-    agent = TDSAgent(client, bot_entity, settings, store, brain, researcher, startup_message_id)
+    agent = TDSAgent(
+        client, bot_entity, settings, store, brain, researcher, startup_message_id,
+        group_entity=group_entity,
+    )
 
     async def process_incoming(event, *, edited: bool = False) -> None:
         try:
@@ -140,7 +143,10 @@ async def main() -> None:
     logger.info("Telegram connected as %s (@%s)", me.first_name, me.username or "no username")
     logger.info("Monitoring @%s", settings.target_bot)
     if group_peer_id is not None:
-        logger.info("Reading P2 group context (marked chat id=%s); group replies are disabled", group_peer_id)
+        logger.info(
+            "Reading P2 group context (marked chat id=%s); group posts require an explicit bot task",
+            group_peer_id,
+        )
     else:
         logger.warning("P2 group %r was not found. Set TARGET_GROUP_ID if its title differs.", settings.target_group_title)
     logger.info("Groq model: %s", settings.groq_model)

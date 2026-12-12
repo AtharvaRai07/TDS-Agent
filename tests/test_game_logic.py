@@ -81,6 +81,32 @@ Attempted · Your answer: 600. You can change your guess up to three times today
     assert [item.label for item in candidates] == ["Open Participation Guess 2"]
 
 
+def test_test_override_opens_named_game_when_dashboard_status_is_unclear():
+    dashboard = """TDS 2026-09 Project 2
+Total marks earned: 0
+Participation Guess 2 · 1 mark
+Your previous submission is eligible for an update.
+"""
+
+    assert not discover_game_candidates(dashboard, ["Open Participation Guess 2"])
+    candidates = discover_game_candidates(
+        dashboard,
+        ["Open Participation Guess 2"],
+        allow_editable_games=frozenset({"participation guess 2"}),
+    )
+
+    assert [item.label for item in candidates] == ["Open Participation Guess 2"]
+    assert not discover_game_candidates(
+        """TDS 2026-09 Project 2
+Total marks earned: 0
+Participation Guess 2 · 1 mark
+Completed · Deadline passed.
+""",
+        ["Open Participation Guess 2"],
+        allow_editable_games=frozenset({"participation guess 2"}),
+    )
+
+
 def test_play_games_requires_question_availability():
     assert is_games_dashboard("4 questions available", ["Play games"])
     assert not is_games_dashboard("Welcome back", ["Play games"])

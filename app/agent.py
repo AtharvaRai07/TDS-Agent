@@ -201,14 +201,20 @@ class TDSAgent:
                         or normalize_label(candidate.game_name) in self._new_game_names
                     )
                 )
-                if (
-                    is_new_game
-                    and not self.store.action_seen(candidate_key)
-                    and is_safe_game_button(message, candidate.label)
-                ):
+                action_seen = self.store.action_seen(candidate_key)
+                safe_button = is_safe_game_button(message, candidate.label)
+                if is_new_game and not action_seen and safe_button:
                     selected = candidate
                     action_key = candidate_key
                     break
+                if normalize_label(candidate.game_name) in test_open_games:
+                    logger.info(
+                        "Test game %r not opened (new_task=%s, already_opened=%s, safe_button=%s)",
+                        candidate.game_name,
+                        is_new_game,
+                        action_seen,
+                        safe_button,
+                    )
 
             # The generic Play games button is only used when the bot explicitly says
             # questions are available and no per-game Open button is eligible.

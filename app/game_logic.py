@@ -96,7 +96,13 @@ def _game_excerpt(text: str, game_name: str, max_chars: int = 900) -> str:
     return ""
 
 
-def game_status(text: str, game_name: str, *, allow_editable: bool = False) -> tuple[bool, int, str]:
+def game_status(
+    text: str,
+    game_name: str,
+    *,
+    allow_editable: bool = False,
+    force_open: bool = False,
+) -> tuple[bool, int, str]:
     """Return (eligible, priority, excerpt) using explicit dashboard status only.
 
     Priority 0 = never attempted; priority 1 = explicit remaining tries or new questions.
@@ -117,6 +123,9 @@ def game_status(text: str, game_name: str, *, allow_editable: bool = False) -> t
     )
     if any(token in body for token in blockers):
         return False, 99, excerpt
+
+    if force_open:
+        return True, 1, excerpt
 
     # An attempted answer that can still be edited is not a new task.
     if "attempted" in body and ("your answer" in body or "you can change" in body):
@@ -158,6 +167,7 @@ def discover_game_candidates(
             text,
             game_name,
             allow_editable=normalize_label(game_name) in allow_editable_games,
+            force_open=normalize_label(game_name) in allow_editable_games,
         )
         if eligible:
             candidates.append(GameCandidate(clean, game_name, priority, excerpt))

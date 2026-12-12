@@ -1,0 +1,13 @@
+app = "tds-agent"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PYTHONUNBUFFERED = "1"
+  TELEGRAM_SESSION = "data/tds_agent_session"
+  DATABASE_PATH = "data/agent.sqlite3"
+
+[[mounts]]
+  source = "tds_data"
+  destination = "/app/data"

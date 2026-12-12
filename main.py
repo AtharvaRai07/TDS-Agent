@@ -27,6 +27,28 @@ def configure_logging() -> None:
     )
 
 
+def has_interactive_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+async def start_telegram_client(client, phone: str) -> None:
+    if has_interactive_terminal():
+        await client.start(phone=phone or None)
+        return
+
+    await client.connect()
+    if await client.is_user_authorized():
+        return
+
+    await client.disconnect()
+    logging.getLogger("tds_agent").error(
+        "Telegram session is not authorized. Upload an authorized session file to the "
+        "persistent /app/data volume; this non-interactive worker will wait without requesting login codes."
+    )
+    while True:
+        await asyncio.sleep(3600)
+
+
 async def main() -> None:
     configure_logging()
     logger = logging.getLogger("tds_agent")
@@ -53,7 +75,7 @@ async def main() -> None:
         flood_sleep_threshold=60,
     )
 
-    await client.start(phone=settings.telegram_phone or None)
+    await start_telegram_client(client, settings.telegram_phone)
     me = await client.get_me()
     bot_entity = await client.get_entity(settings.target_bot)
     bot_username = (getattr(bot_entity, "username", "") or "").lower()

@@ -131,9 +131,58 @@ python -m pytest -q
 
 Tests cover game dashboard recognition, eligible-game detection, safe-button filtering, deduplication migration and deterministic local tools. They do not prove that the live TDS bot will accept a particular submission; verify that using the bot's actual responses.
 
-## 9. VPS deployment
+## 9. Fly.io deployment
 
-For sleep/offline operation, deploy the project on an always-on VPS. The included Docker and systemd examples are templates. Copy your `.env` and Telegram session securely to the server, complete Telegram login there, and protect the `data` directory. Do not run the same Telegram session concurrently on multiple machines.
+This agent is a background worker; it does not listen on an HTTP port. The included `fly.toml` deliberately has no `http_service`, `services`, or port-8080 health check. It mounts a Fly volume at `/app/data` so the Telethon session and SQLite state persist across machine restarts.
+
+1. Install and authenticate Fly CLI, then check the existing app and machine region:
+
+   ```powershell
+   fly auth login
+   fly status -a tds-agent
+   fly machine list -a tds-agent
+   ```
+
+2. Stop any repeated failing machine while preparing deployment. Create a 1 GB volume in the same region as the app's machine:
+
+   ```powershell
+   fly machine stop MACHINE_ID -a tds-agent
+   fly volumes create tds_data --region REGION --size 1 -a tds-agent
+   ```
+
+   Replace `MACHINE_ID` and `REGION` with values from the preceding commands. Keep exactly one running machine because a Telethon session must not be used concurrently.
+
+3. Configure the Fly secrets from your local `.env` without pasting them into chat or committing them:
+
+   ```cmd
+   fly secrets import < .env
+   ```
+
+4. Deploy the worker:
+
+   ```powershell
+   fly deploy -a tds-agent
+   ```
+
+   If the mounted volume does not yet contain an authorized Telegram session, the worker connects without requesting a login code and waits for the file.
+
+5. Stop the local agent so the session is not active in two places. Upload the authorized session to the mounted volume with Fly SFTP (the session file is sensitive; never commit or share it):
+
+   ```powershell
+   fly ssh sftp put .\data\tds_agent_session.session /app/data/tds_agent_session.session -a tds-agent
+   fly apps restart tds-agent
+   ```
+
+6. Confirm the machine stays running and that logs show Telegram connected, with no `SendCodeRequest` or 8080 health-check wait:
+
+   ```powershell
+   fly machine list -a tds-agent
+   fly logs -a tds-agent
+   ```
+
+The worker's non-interactive startup intentionally does not prompt for login or repeatedly request Telegram codes. If the uploaded session is missing or unauthorized, it waits safely; authenticate locally in a terminal, stop the local agent, securely replace the session on the Fly volume, and restart the app. Do not run the same Telegram session on your laptop and Fly at the same time.
+
+For a different Fly app name, update `app` in `fly.toml`. Create the volume in the same region as its machine. For another always-on VPS, the included systemd example is a template.
 
 ## Troubleshooting
 

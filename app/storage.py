@@ -142,6 +142,11 @@ class Store:
                 "OR action_key LIKE 'play-games:%'"
             )
 
+    def clear_game_open_action(self, game_name: str) -> None:
+        action = f"Open {game_name.strip()}"
+        with self._connect() as db:
+            db.execute("DELETE FROM actions WHERE lower(action)=lower(?)", (action,))
+
     def observe_dashboard(self, states: dict[str, tuple[bool, str]]) -> list[str]:
         """Record a dashboard; report games that newly became eligible after baseline."""
         now = self._now()

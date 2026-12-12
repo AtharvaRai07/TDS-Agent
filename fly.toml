@@ -7,6 +7,7 @@ app = "tds-agent"
   PYTHONUNBUFFERED = "1"
   TELEGRAM_SESSION = "data/tds_agent_session"
   DATABASE_PATH = "data/agent.sqlite3"
+  TEST_OPEN_GAMES = "Participation Guess 2"
 
 [[mounts]]
   source = "tds_data"

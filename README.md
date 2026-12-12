@@ -192,6 +192,7 @@ For a different Fly app name, update `app` in `fly.toml`. Create the volume in t
 - **No bot confirmation:** the answer may have been sent but the bot's reply wording was not recognized. Check the bot chat before manually retrying; Version 2 will not resend automatically.
 - **No P2 group context:** the group is matched using Telethon's marked peer ID; set `TARGET_GROUP_ID` to the correct peer ID only if title lookup fails.
 - **Too many searches or waits:** adjust Tavily account limits and increase `POLL_GAMES_SECONDS`; do not reduce it aggressively.
+- **Temporarily test a previously attempted editable game:** set `TEST_OPEN_GAMES=Participation Guess 2` in `fly.toml` (the current Fly test override). It permits reopening that game's editable attempt once per agent start and clears only that game's prior open-action marker. Remove the override after testing so startup gating returns to normal.
 
 ## References
 

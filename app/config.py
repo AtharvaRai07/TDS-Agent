@@ -40,6 +40,7 @@ class Settings:
     target_group_id: int | None
     auto_submit: bool
     auto_open_games: bool
+    test_open_games: frozenset[str]
     poll_games_seconds: int
     min_confidence: float
     min_unique_domains: int
@@ -67,6 +68,11 @@ class Settings:
             target_group_id=int(group_id) if group_id else None,
             auto_submit=_bool("AUTO_SUBMIT", False),
             auto_open_games=_bool("AUTO_OPEN_GAMES", True),
+            test_open_games=frozenset(
+                item.strip().casefold()
+                for item in os.getenv("TEST_OPEN_GAMES", "").split(",")
+                if item.strip()
+            ),
             poll_games_seconds=max(60, _int("POLL_GAMES_SECONDS", 180)),
             min_confidence=_float("MIN_CONFIDENCE", 0.82),
             min_unique_domains=max(1, _int("MIN_UNIQUE_DOMAINS", 2)),

@@ -96,7 +96,7 @@ def _game_excerpt(text: str, game_name: str, max_chars: int = 900) -> str:
     return ""
 
 
-def game_status(text: str, game_name: str) -> tuple[bool, int, str]:
+def game_status(text: str, game_name: str, *, allow_editable: bool = False) -> tuple[bool, int, str]:
     """Return (eligible, priority, excerpt) using explicit dashboard status only.
 
     Priority 0 = never attempted; priority 1 = explicit remaining tries or new questions.
@@ -120,6 +120,8 @@ def game_status(text: str, game_name: str) -> tuple[bool, int, str]:
 
     # An attempted answer that can still be edited is not a new task.
     if "attempted" in body and ("your answer" in body or "you can change" in body):
+        if allow_editable and any(marker in body for marker in ("you can change", "change your guess")):
+            return True, 1, excerpt
         return False, 99, excerpt
 
     if "not attempted" in body:
@@ -140,14 +142,23 @@ def game_status(text: str, game_name: str) -> tuple[bool, int, str]:
     return False, 99, excerpt
 
 
-def discover_game_candidates(text: str, buttons: list[str]) -> list[GameCandidate]:
+def discover_game_candidates(
+    text: str,
+    buttons: list[str],
+    *,
+    allow_editable_games: frozenset[str] = frozenset(),
+) -> list[GameCandidate]:
     candidates: list[GameCandidate] = []
     for label in buttons:
         clean = (label or "").strip()
         if not clean.casefold().startswith("open "):
             continue
         game_name = clean[5:].strip()
-        eligible, priority, excerpt = game_status(text, game_name)
+        eligible, priority, excerpt = game_status(
+            text,
+            game_name,
+            allow_editable=normalize_label(game_name) in allow_editable_games,
+        )
         if eligible:
             candidates.append(GameCandidate(clean, game_name, priority, excerpt))
     candidates.sort(key=lambda item: (item.priority, normalize_label(item.label)))

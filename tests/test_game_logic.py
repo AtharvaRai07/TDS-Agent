@@ -65,6 +65,22 @@ def test_status_parser_skips_completed_and_already_answered_editable_tasks():
     assert game_status(DASHBOARD, "Participation Guess 2")[0] is True
 
 
+def test_editable_attempt_can_be_opened_only_for_explicit_test_override():
+    dashboard = """TDS 2026-09 Project 2
+Total marks earned: 0
+Participation Guess 2 · 1 mark
+Attempted · Your answer: 600. You can change your guess up to three times today.
+"""
+
+    assert not discover_game_candidates(dashboard, ["Open Participation Guess 2"])
+    candidates = discover_game_candidates(
+        dashboard,
+        ["Open Participation Guess 2"],
+        allow_editable_games=frozenset({"participation guess 2"}),
+    )
+    assert [item.label for item in candidates] == ["Open Participation Guess 2"]
+
+
 def test_play_games_requires_question_availability():
     assert is_games_dashboard("4 questions available", ["Play games"])
     assert not is_games_dashboard("Welcome back", ["Play games"])

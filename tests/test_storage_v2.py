@@ -31,6 +31,17 @@ def test_new_task_clears_only_game_open_deduplication(tmp_path: Path):
     assert store.action_seen("unrelated-action")
 
 
+def test_clear_game_open_action_only_clears_selected_game(tmp_path: Path):
+    store = Store(tmp_path / "agent.sqlite3")
+    store.record_action("game-open:2026-12-12:participation guess 2:abc", "Open Participation Guess 2")
+    store.record_action("game-open:2026-12-12:attendance:def", "Open Attendance")
+
+    store.clear_game_open_action("participation guess 2")
+
+    assert not store.action_seen("game-open:2026-12-12:participation guess 2:abc")
+    assert store.action_seen("game-open:2026-12-12:attendance:def")
+
+
 def test_dashboard_baseline_ignores_existing_tasks_and_detects_newly_available_ones(tmp_path: Path):
     store = Store(tmp_path / "agent.sqlite3")
     current = {

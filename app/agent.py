@@ -41,6 +41,9 @@ class TDSAgent:
         self._new_task_window = False
         self._new_game_names: set[str] | None = None
         self.startup_message_id = startup_message_id
+        for game_name in settings.test_open_games:
+            store.clear_game_open_action(game_name)
+            logger.warning("TEST_OPEN_GAMES override enabled for %r", game_name)
 
     async def request_games(self) -> None:
         try:
@@ -180,7 +183,10 @@ class TDSAgent:
         if not buttons:
             return
         async with self._game_open_lock:
-            candidates = discover_game_candidates(text, buttons)
+            test_open_games = self.settings.test_open_games
+            candidates = discover_game_candidates(
+                text, buttons, allow_editable_games=test_open_games
+            )
             selected = None
             action_key = ""
             today = datetime.now(IST).strftime("%Y-%m-%d")
@@ -188,7 +194,8 @@ class TDSAgent:
             for candidate in candidates:
                 candidate_key = game_action_key(today, candidate.game_name, candidate.status_excerpt)
                 is_new_game = (
-                    self._new_task_window
+                    normalize_label(candidate.game_name) in test_open_games
+                    or self._new_task_window
                     and (
                         self._new_game_names is None
                         or normalize_label(candidate.game_name) in self._new_game_names
@@ -234,6 +241,8 @@ class TDSAgent:
                 logger.info("Opening TDS game: %s", selected_description)
                 result = await message.click(text=selected_label)
                 self.store.record_action(action_key, selected_label)
+                self._new_task_window = True
+                self._new_game_names = None
                 response_text = str(getattr(result, "message", "") or getattr(result, "text", "") or "")
                 if response_text:
                     logger.info("Telegram button response: %s", response_text[:300])

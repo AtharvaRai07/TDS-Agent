@@ -1,0 +1,6 @@
+telethon>=1.45,<2
+groq>=0.31
+tavily-python>=0.7
+python-dotenv>=1.0
+pytest>=8.0
+tzdata

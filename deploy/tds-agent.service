@@ -1,0 +1,22 @@
+[Unit]
+Description=TDS Autonomous Telegram Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/tds-autonomous-agent
+EnvironmentFile=/opt/tds-autonomous-agent/.env
+ExecStart=/opt/tds-autonomous-agent/.venv/bin/python /opt/tds-autonomous-agent/main.py
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/tds-autonomous-agent/data /opt/tds-autonomous-agent/logs
+
+[Install]
+WantedBy=multi-user.target

@@ -306,33 +306,6 @@ class TDSAgent:
         answer_format = str(classification.get("answer_format") or "").strip()
         submission_target = str(classification.get("submission_target") or "bot")
         sources: list[dict] = []
-        initial_draft: dict = {}
-        initial_answer = ""
-        initial_confirmation: dict[str, str] | None = None
-        initial_group_message = None
-
-        if self.settings.auto_submit:
-            initial_draft = await self.brain.draft_answer(
-                question, [], group_context, answer_format
-            )
-            initial_answer = str(initial_draft.get("answer") or "").strip()
-            if initial_answer:
-                try:
-                    initial_submission = self._format_submission(classification, initial_answer)
-                except ValueError as exc:
-                    logger.warning("Initial answer did not meet its required format: %s", exc)
-                else:
-                    if len(initial_submission) <= 3800:
-                        if submission_target == "p2_group":
-                            initial_group_message = await self._submit_group_answer(
-                                message, question, initial_answer, [], 0.0, []
-                            )
-                        else:
-                            initial_confirmation = await self._submit_and_confirm(
-                                message, question, initial_submission, initial_answer, [], 0.0, []
-                            )
-                    else:
-                        logger.warning("Initial answer exceeded Telegram's safe message length")
 
         if requires_web:
             if reference_urls:
@@ -356,32 +329,9 @@ class TDSAgent:
         else:
             logger.info("Task classified as reasoning/context task; web lookup is optional")
 
-        if sources:
-            draft = await self.brain.draft_answer(question, sources, group_context, answer_format)
-        elif initial_answer:
-            draft = initial_draft
-        else:
-            draft = await self.brain.draft_answer(question, [], group_context, answer_format)
+        draft = await self.brain.draft_answer(question, sources, group_context, answer_format)
         answer = str(draft.get("answer") or "").strip()
         if not answer:
-            if initial_group_message is not None:
-                improved_answer = verified_answer != initial_answer and not reasons
-                if improved_answer:
-                    await self._edit_group_answer(
-                        message, question, initial_group_message, verified_answer,
-                        sources,
-                    )
-                elif reasons:
-                    await self._send_review_notice(
-                        "The task was answered in the P2 group. The later check still flagged uncertainty: "
-                        + " ".join(reasons),
-                        sources,
-                    )
-                return
-
-            if initial_confirmation is not None:
-                logger.warning("Post-submission solver produced no better answer")
-                return
             await self._hold_for_review(
                 message, question,
                 "The solver could not produce a non-empty answer, even as a best effort. "
@@ -426,20 +376,17 @@ class TDSAgent:
             confidence = 0.0
         supported = verification.get("supported") is True
 
-        test_prediction_answer = self._test_prediction_answer(
+        prediction_answer = self._participation_prediction_answer(
             getattr(message, "raw_text", "") or "",
-            self.settings.test_open_games,
             self.settings.auto_submit,
             original_answer,
             answer,
             verified_answer,
-            initial_answer,
         )
-        submit_test_prediction = test_prediction_answer is not None
-        if submit_test_prediction:
-            verified_answer = test_prediction_answer
+        if prediction_answer is not None:
+            verified_answer = prediction_answer
             logger.warning(
-                "Submitting whole-number forecast for explicitly configured Participation Guess 2 test"
+                "Using the drafted whole-number answer for Participation Guess 2's required format"
             )
 
         raw_indices = verification.get("source_indices") or draft.get("source_indices") or []
@@ -452,16 +399,16 @@ class TDSAgent:
         }
 
         reasons: list[str] = []
-        if not supported and not submit_test_prediction:
+        if not supported and prediction_answer is None:
             reasons.append("Independent verifier did not confirm that the answer is supported.")
-        if confidence < self.settings.min_confidence and not submit_test_prediction:
+        if confidence < self.settings.min_confidence and prediction_answer is None:
             reasons.append(
                 f"Verifier confidence {confidence:.2f} is below threshold {self.settings.min_confidence:.2f}."
             )
         if (
             requires_web
             and len(verified_domains) < self.settings.min_unique_domains
-            and not submit_test_prediction
+            and prediction_answer is None
         ):
             reasons.append(
                 f"Only {len(verified_domains)} cited source domain(s) support the answer; "
@@ -469,47 +416,6 @@ class TDSAgent:
             )
         if not self.settings.auto_submit:
             reasons.append("AUTO_SUBMIT is disabled; answer was prepared for review only.")
-
-        if initial_confirmation is not None:
-            improved_answer = verified_answer != initial_answer and not reasons
-            if improved_answer:
-                can_update = await self._can_update_answer(
-                    getattr(message, "raw_text", "") or "",
-                    initial_confirmation,
-                )
-                if can_update:
-                    try:
-                        correction = self._format_submission(classification, verified_answer)
-                    except ValueError as exc:
-                        await self._send_review_notice(
-                            f"The task was answered, but the improved answer could not be formatted for submission: {exc}",
-                            sources,
-                        )
-                    else:
-                        if len(correction) <= 3800:
-                            await self._submit_and_confirm(
-                                message, question, correction, verified_answer,
-                                sources, confidence, valid_indices,
-                            )
-                        else:
-                            await self._send_review_notice(
-                                "The task was answered, but the improved answer exceeded Telegram's safe message length.",
-                                sources,
-                            )
-                else:
-                    await self._send_review_notice(
-                        "The task was answered immediately. A stronger answer was found, but the bot did not "
-                        "explicitly indicate that this answer can be changed, so no second submission was sent. "
-                        f"Proposed improvement: {verified_answer[:900]}",
-                        sources,
-                    )
-            elif reasons:
-                await self._send_review_notice(
-                    "The task was answered immediately. The later check still flagged uncertainty: "
-                    + " ".join(reasons),
-                    sources,
-                )
-            return
 
         if reasons and not self.settings.auto_submit:
             detail = " ".join(reasons)
@@ -547,41 +453,6 @@ class TDSAgent:
         else:
             await self._submit_and_confirm(message, question, submission, verified_answer,
                                            sources, confidence, valid_indices)
-
-    async def _can_update_answer(
-        self, task_text: str, confirmation: dict[str, str]
-    ) -> bool:
-        confirmation_text = confirmation.get("text", "")
-        if self._allows_answer_update(task_text, confirmation_text):
-            return True
-
-        baseline_id = int(confirmation.get("baseline_id", "0"))
-        try:
-            async for item in self.client.iter_messages(
-                self.bot_entity, limit=10, min_id=baseline_id
-            ):
-                if not getattr(item, "out", False) and self._allows_answer_update(
-                    getattr(item, "raw_text", "") or ""
-                ):
-                    return True
-        except Exception:
-            logger.exception("Could not inspect bot messages for answer-update permission")
-        return False
-
-    @staticmethod
-    def _allows_answer_update(*texts: str) -> bool:
-        body = "\n".join(texts).casefold()
-        return any(
-            re.search(pattern, body) is not None
-            for pattern in (
-                r"\byou can change (?:your )?(?:answer|guess)\b",
-                r"\byou may change (?:your )?(?:answer|guess)\b",
-                r"\byou can edit (?:your )?(?:answer|guess)\b",
-                r"\byou can update (?:your )?(?:answer|guess)\b",
-                r"\bchange your (?:answer|guess) up to\b",
-                r"\b(?:previous submission|answer) is eligible for an update\b",
-            )
-        )
 
     @staticmethod
     def _submission_target(classification: dict, task_text: str) -> str | None:
@@ -633,30 +504,6 @@ class TDSAgent:
         logger.info("Sent answer for task message %s to the configured P2 group", source_message.id)
         return sent
 
-    async def _edit_group_answer(
-        self, source_message, question: str, sent_message, answer: str,
-        sources: list[dict],
-    ) -> bool:
-        try:
-            await self.client.edit_message(self.group_entity, sent_message.id, answer)
-        except Exception as exc:
-            logger.exception("Could not update the earlier P2-group answer")
-            await self._send_review_notice(
-                "A stronger answer was found, but Telegram could not edit the earlier P2-group post. "
-                f"The original remains in the group. Error: {type(exc).__name__}: {exc}",
-                sources,
-            )
-            return False
-        self.store.update_message(
-            source_message.chat_id, source_message.id, "submitted_to_group_updated", question, answer
-        )
-        await self._send_review_notice(
-            f"Updated the earlier P2-group post with a verified answer: {answer[:900]}",
-            sources,
-        )
-        logger.info("Updated the P2-group answer for task message %s", source_message.id)
-        return True
-
     def _merge_research_sources(self, first: list[dict], second: list[dict]) -> list[dict]:
         """Merge retries without allowing the first query's domain-heavy results to crowd them out."""
         by_url: dict[str, dict] = {}
@@ -685,7 +532,7 @@ class TDSAgent:
 
     async def _submit_and_confirm(self, source_message, question: str, submission: str,
                                   answer: str, sources: list[dict], confidence: float,
-                                  source_indices: list[int]) -> dict[str, str]:
+                                  source_indices: list[int]) -> None:
         baseline_id = 0
         try:
             latest = await self.client.get_messages(self.bot_entity, limit=1)
@@ -725,7 +572,6 @@ class TDSAgent:
         # Refresh the dashboard after the bot has had a moment to process the answer.
         await asyncio.sleep(1.0)
         await self.request_games()
-        return {**confirmation, "baseline_id": str(baseline_id)}
 
     async def _wait_for_submission_confirmation(self, baseline_id: int) -> dict[str, str]:
         deadline = asyncio.get_running_loop().time() + self.settings.submission_confirmation_seconds
@@ -789,14 +635,12 @@ class TDSAgent:
         return answer
 
     @staticmethod
-    def _test_prediction_answer(
+    def _participation_prediction_answer(
         task_text: str,
-        test_open_games: frozenset[str],
         auto_submit: bool,
         original_answer: str,
         draft_answer: str,
         revised_answer: str,
-        initial_answer: str = "",
     ) -> str | None:
         body = (task_text or "").casefold()
         is_participation_guess = (

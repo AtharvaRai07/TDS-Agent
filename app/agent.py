@@ -649,13 +649,12 @@ class TDSAgent:
         )
         if (
             not auto_submit
-            or "participation guess 2" not in test_open_games
             or not is_participation_guess
             or re.search(r"\bsend\s+(?:a\s+)?whole\s+number\s+here\b", body) is None
         ):
             return None
 
-        for candidate in (revised_answer, draft_answer, original_answer, initial_answer):
+        for candidate in (revised_answer, draft_answer, original_answer):
             answer = str(candidate or "").strip()
             if re.fullmatch(r"\d+", answer):
                 return answer

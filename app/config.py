@@ -73,7 +73,7 @@ class Settings:
                 for item in os.getenv("TEST_OPEN_GAMES", "").split(",")
                 if item.strip()
             ),
-            poll_games_seconds=max(60, _int("POLL_GAMES_SECONDS", 180)),
+            poll_games_seconds=max(60, _int("POLL_GAMES_SECONDS", 1800)),
             min_confidence=_float("MIN_CONFIDENCE", 0.82),
             min_unique_domains=max(1, _int("MIN_UNIQUE_DOMAINS", 2)),
             max_search_results=max(2, min(10, _int("MAX_SEARCH_RESULTS", 6))),

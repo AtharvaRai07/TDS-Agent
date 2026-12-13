@@ -89,7 +89,7 @@ The agent will not change your existing `.env` automatically. If your Version 1 
 ```env
 AUTO_SUBMIT=false
 AUTO_OPEN_GAMES=true
-POLL_GAMES_SECONDS=180
+POLL_GAMES_SECONDS=1800
 MIN_CONFIDENCE=0.82
 MIN_UNIQUE_DOMAINS=2
 MAX_SEARCH_RESULTS=6
